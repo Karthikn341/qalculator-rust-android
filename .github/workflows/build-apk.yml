@@ -56,13 +56,32 @@ jobs:
           distribution: "temurin"
           java-version: "${{ env.JAVA_VERSION }}"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-${ANDROID_API}" \
+          for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
+            if [ -n "$d" ] && [ -d "$d" ]; then
+              export ANDROID_HOME="$d"
+              export ANDROID_SDK_ROOT="$d"
+              break
+            fi
+          done
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            echo "error: Android SDK not found" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME" -path '*/bin/sdkmanager' -type f 2>/dev/null | sort -V | tail -1)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "error: sdkmanager not found" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-${ANDROID_API}" \
             "build-tools;${SDK_BUILD_TOOLS}" \
             "ndk;${NDK_VERSION}"
 
@@ -147,8 +166,6 @@ jobs:
 
       - name: Package and sign APK
         env:
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
-          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/qalculate-rust-target
           QALC_PREFIX: ${{ runner.temp }}/qalculate-native/prefix/arm64-v8a
           LIBCXX_SHARED: ${{ runner.temp }}/qalculate-native/prefix/arm64-v8a/lib/libc++_shared.so
