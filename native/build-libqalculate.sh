@@ -40,13 +40,26 @@ export CFLAGS="${CFLAGS:--O2 -fPIC}"
 export CXXFLAGS="${CXXFLAGS:--O2 -fPIC}"
 export LDFLAGS="${LDFLAGS:-}"
 
-fetch() { # url file
-  local url="$1" file="$CACHE/$2"
-  if [ ! -f "$file" ]; then
-    echo ">>> fetching $2"
-    curl -fsSL --retry 3 --max-time 600 "$url" -o "$file.part"
-    mv "$file.part" "$file"
+fetch() { # file url [fallback-url...]
+  local name="$1"
+  shift
+  local file="$CACHE/$name"
+  if [ -f "$file" ]; then
+    return
   fi
+  echo ">>> fetching $name"
+  for url in "$@"; do
+    rm -f "$file.part"
+    if curl -fsSL --connect-timeout 20 --max-time 600 --retry 2 --retry-delay 3 "$url" -o "$file.part"; then
+      if [ -s "$file.part" ]; then
+        mv "$file.part" "$file"
+        return
+      fi
+    fi
+    echo ">>> failed: $url" >&2
+  done
+  echo "error: could not download $name" >&2
+  return 1
 }
 
 extract() { # tarball dirname
@@ -62,7 +75,10 @@ make_j() {
 }
 
 # ---------------------------------------------------------------- GMP
-fetch https://gmplib.org/download/gmp/gmp-6.3.0.tar.gz gmp-6.3.0.tar.gz
+fetch gmp-6.3.0.tar.gz \
+  https://ftpmirror.gnu.org/gnu/gmp/gmp-6.3.0.tar.gz \
+  https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.gz \
+  https://gmplib.org/download/gmp/gmp-6.3.0.tar.gz
 extract gmp-6.3.0.tar.gz gmp-6.3.0
 if [ ! -f "$OUT/lib/libgmp.a" ]; then
   echo ">>> building gmp"
@@ -74,7 +90,9 @@ if [ ! -f "$OUT/lib/libgmp.a" ]; then
 fi
 
 # ---------------------------------------------------------------- MPFR
-fetch https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.2.tar.xz mpfr-4.2.2.tar.xz
+fetch mpfr-4.2.2.tar.xz \
+  https://ftpmirror.gnu.org/gnu/mpfr/mpfr-4.2.2.tar.xz \
+  https://ftp.gnu.org/gnu/mpfr/mpfr-4.2.2.tar.xz
 extract mpfr-4.2.2.tar.xz mpfr-4.2.2
 if [ ! -f "$OUT/lib/libmpfr.a" ]; then
   echo ">>> building mpfr"
@@ -86,7 +104,9 @@ if [ ! -f "$OUT/lib/libmpfr.a" ]; then
 fi
 
 # ---------------------------------------------------------------- libiconv
-fetch https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz libiconv-1.19.1.tar.gz
+fetch libiconv-1.19.1.tar.gz \
+  https://ftpmirror.gnu.org/gnu/libiconv/libiconv-1.19.1.tar.gz \
+  https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz
 extract libiconv-1.19.1.tar.gz libiconv-1.19.1
 if [ ! -f "$OUT/lib/libiconv.a" ]; then
   echo ">>> building libiconv"
@@ -98,7 +118,8 @@ if [ ! -f "$OUT/lib/libiconv.a" ]; then
 fi
 
 # ---------------------------------------------------------------- libxml2
-fetch https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz libxml2-2.15.4.tar.xz
+fetch libxml2-2.15.4.tar.xz \
+  https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz
 extract libxml2-2.15.4.tar.xz libxml2-2.15.4
 if [ ! -f "$OUT/lib/libxml2.a" ]; then
   echo ">>> building libxml2"
@@ -113,7 +134,8 @@ fi
 
 # ---------------------------------------------------------------- libqalculate
 TARBALL="libqalculate-$VERSION.tar.gz"
-fetch "https://github.com/Qalculate/libqalculate/releases/download/v$VERSION/$TARBALL" "$TARBALL"
+fetch "$TARBALL" \
+  "https://github.com/Qalculate/libqalculate/releases/download/v$VERSION/$TARBALL"
 extract "$TARBALL" "libqalculate-$VERSION"
 if [ ! -f "$OUT/lib/libqalculate.so" ] || [ "$(cat "$OUT/libqalculate.version" 2>/dev/null || true)" != "$VERSION" ] || [ "${FORCE_REBUILD:-0}" = "1" ]; then
   echo ">>> building libqalculate $VERSION"
