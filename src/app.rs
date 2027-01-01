@@ -2666,10 +2666,12 @@ impl eframe::App for QalculateApp {
         }
 
         // IME visibility follows keypad setting and overlays.
-        let ime_allowed = ime_enabled
-            && !self.drawer_open
-            && self.dialog == Dialog::None
-            && self.menu_for.is_none();
+        let ime_allowed = ime_allowed_for(
+            ime_enabled,
+            self.drawer_open,
+            self.dialog != Dialog::None,
+            self.menu_for.is_some(),
+        );
         if self.last_ime_allowed != Some(ime_allowed) {
             ctx.send_viewport_cmd(ViewportCommand::IMEAllowed(ime_allowed));
             self.last_ime_allowed = Some(ime_allowed);
@@ -2688,6 +2690,15 @@ impl eframe::App for QalculateApp {
         // Modal dialogs.
         if self.draw_dialog(&ctx, root) {
             dirty = true;
+        }
+
+        // egui-winit enables the IME whenever a focused TextEdit emits an IME
+        // request. Clear that request on tabs/overlays where the soft keyboard
+        // must stay hidden while keeping the field focusable for keypad input.
+        if !ime_allowed {
+            ctx.output_mut(|output| {
+                output.ime = None;
+            });
         }
 
         if dirty {
@@ -2715,9 +2726,32 @@ impl eframe::App for QalculateApp {
     }
 }
 
+fn ime_allowed_for(
+    keypad_ime_enabled: bool,
+    drawer_open: bool,
+    dialog_open: bool,
+    menu_open: bool,
+) -> bool {
+    keypad_ime_enabled && !drawer_open && !dialog_open && !menu_open
+}
+
 fn keys_dummy(_ui: &mut Ui) -> bool {
     let _ = Key::Escape;
     let _ = CursorIcon::Default;
     let _: Option<Arc<Galley>> = None;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ime_allowed_for;
+
+    #[test]
+    fn ime_only_for_keyboard_tab_without_overlays() {
+        assert!(!ime_allowed_for(false, false, false, false));
+        assert!(ime_allowed_for(true, false, false, false));
+        assert!(!ime_allowed_for(true, true, false, false));
+        assert!(!ime_allowed_for(true, false, true, false));
+        assert!(!ime_allowed_for(true, false, false, true));
+    }
 }
