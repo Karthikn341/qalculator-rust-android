@@ -1,0 +1,5 @@
+target/
+dist/
+*.apk
+Cargo.lock.bak
+native/cache/
