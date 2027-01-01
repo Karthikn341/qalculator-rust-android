@@ -132,7 +132,7 @@ mod tests {
         assert_eq!(out.result.trim(), "1");
 
         let out = engine.calculate("sqrt(144) + 3!");
-        assert_eq!(out.result.trim(), "150");
+        assert_eq!(out.result.trim(), "18");
     }
 
     #[test]

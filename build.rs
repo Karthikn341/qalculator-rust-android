@@ -12,8 +12,17 @@ fn main() {
     let include = PathBuf::from(&prefix).join("include");
     let lib = PathBuf::from(&prefix).join("lib");
 
-    cc::Build::new()
+    let mut build = cc::Build::new();
+    // Termux clang needs a versioned triple (API level); cc-rs otherwise emits
+    // `--target=aarch64-linux-android`, which sys/cdefs.h rejects.
+    if std::env::var("TARGET").as_deref() == Ok("aarch64-linux-android") {
+        build.target("aarch64-linux-android24");
+    }
+    build
         .cpp(true)
+        // We link libc++_shared.so explicitly below; suppress cc-rs's default
+        // `-lc++` (which does not exist on Android).
+        .cpp_link_stdlib(None)
         .file("native/src/qalc_shim.cpp")
         .include(&include)
         .include(include.join("libqalculate"))
