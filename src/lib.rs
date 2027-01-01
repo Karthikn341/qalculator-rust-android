@@ -1,8 +1,14 @@
 //! Qalculate! for Android — native Rust rebuild (egui UI + libqalculate engine).
 
+pub mod actions;
 pub mod app;
 pub mod engine;
+pub mod html;
+pub mod keypads;
+pub mod settings;
+pub mod state;
 
+#[cfg(target_os = "android")]
 use std::path::PathBuf;
 
 #[cfg(target_os = "android")]
@@ -15,7 +21,7 @@ pub extern "C" fn android_main(app: android_activity::AndroidApp) {
     );
     log::info!("android_main started");
 
-    let storage_path: Option<PathBuf> = app
+    let storage_path = app
         .internal_data_path()
         .map(|p| p.join("state.json"));
 

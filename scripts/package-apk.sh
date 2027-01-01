@@ -1,12 +1,25 @@
-#!/data/user/0/com.oc.ide/files/usr/bin/bash
+#!/usr/bin/env bash
 # Package the Rust cdylib + libqalculate + libc++_shared into a signed APK.
 # No Gradle/AGP needed: aapt2 + python zip + apksigner.
+# Works both on Termux/Android and on Linux CI (Android SDK + JDK).
 set -euo pipefail
 
 export PREFIX="${PREFIX:-/data/user/0/com.oc.ide/files/usr}"
-export PATH="$PREFIX/bin:$PREFIX/lib/jvm/java-21-openjdk/bin:$PATH"
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
-export JAVA_HOME="$PREFIX/lib/jvm/java-21-openjdk"
+if [ -d "$PREFIX/bin" ]; then
+  export PATH="$PREFIX/bin:$PATH"
+fi
+if [ -d "$PREFIX/lib/jvm/java-21-openjdk/bin" ]; then
+  export PATH="$PREFIX/lib/jvm/java-21-openjdk/bin:$PATH"
+  export JAVA_HOME="$PREFIX/lib/jvm/java-21-openjdk"
+fi
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/android-sdk}}"
+
+if [ -d "$PREFIX/tmp" ]; then
+  TMP_BASE="$PREFIX/tmp"
+else
+  TMP_BASE="${TMPDIR:-/tmp}"
+fi
+mkdir -p "$TMP_BASE"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 QALC_PREFIX="${QALC_PREFIX:-$HOME/qalculate-native/prefix/arm64-v8a}"
@@ -15,23 +28,78 @@ ABI="arm64-v8a"
 VERSION_NAME="${VERSION_NAME:-0.1.0}"
 VERSION_CODE="${VERSION_CODE:-1}"
 
-STAGE="$PREFIX/tmp/qalculate-rust-apk-stage"
+STAGE="$TMP_BASE/qalculate-rust-apk-stage"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/lib/$ABI" "$STAGE/out"
 
-CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PREFIX/tmp/qalculate-rust-target}"
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  :
+elif [ -d "$PREFIX/tmp" ]; then
+  CARGO_TARGET_DIR="$PREFIX/tmp/qalculate-rust-target"
+else
+  CARGO_TARGET_DIR="$ROOT/target"
+fi
 LIBMAIN="$CARGO_TARGET_DIR/$TARGET_TRIPLE/release/libmain.so"
 if [ ! -f "$LIBMAIN" ]; then
   echo "error: $LIBMAIN not found; run scripts/build-rust.sh first" >&2
   exit 1
 fi
 
+if [ -n "${LIBCXX_SHARED:-}" ]; then
+  LIBCXX_SO="$LIBCXX_SHARED"
+elif [ -f "$QALC_PREFIX/lib/libc++_shared.so" ]; then
+  LIBCXX_SO="$QALC_PREFIX/lib/libc++_shared.so"
+else
+  LIBCXX_SO="$PREFIX/lib/libc++_shared.so"
+fi
+if [ ! -f "$LIBCXX_SO" ]; then
+  echo "error: libc++_shared.so not found (set LIBCXX_SHARED)" >&2
+  exit 1
+fi
+
 cp "$LIBMAIN" "$STAGE/lib/$ABI/libmain.so"
 cp "$QALC_PREFIX/lib/libqalculate.so" "$STAGE/lib/$ABI/libqalculate.so"
-cp "$PREFIX/lib/libc++_shared.so" "$STAGE/lib/$ABI/libc++_shared.so"
+cp "$LIBCXX_SO" "$STAGE/lib/$ABI/libc++_shared.so"
 
-AAPT2="$PREFIX/bin/aapt2"
-ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+# Locate Android SDK build-tools (aapt2/apksigner on CI, or Termux binaries).
+BT_DIR=""
+if [ -d "$ANDROID_HOME/build-tools" ]; then
+  BT_VER="$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+  BT_DIR="$ANDROID_HOME/build-tools/$BT_VER"
+fi
+if [ -x "$PREFIX/bin/aapt2" ]; then
+  AAPT2="$PREFIX/bin/aapt2"
+elif [ -n "$BT_DIR" ] && [ -x "$BT_DIR/aapt2" ]; then
+  AAPT2="$BT_DIR/aapt2"
+else
+  AAPT2="$(command -v aapt2 || true)"
+fi
+if [ -z "${AAPT2:-}" ] || [ ! -x "$AAPT2" ]; then
+  echo "error: aapt2 not found" >&2
+  exit 1
+fi
+
+if [ -f "$ANDROID_HOME/platforms/android-35/android.jar" ]; then
+  ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+else
+  PLAT_VER="$(ls "$ANDROID_HOME/platforms" 2>/dev/null | sort -V | tail -1)"
+  ANDROID_JAR="$ANDROID_HOME/platforms/$PLAT_VER/android.jar"
+fi
+if [ ! -f "$ANDROID_JAR" ]; then
+  echo "error: android.jar not found under $ANDROID_HOME/platforms" >&2
+  exit 1
+fi
+
+if [ -f "$PREFIX/share/java/apksigner.jar" ]; then
+  APKSIGNER=(java -jar "$PREFIX/share/java/apksigner.jar")
+elif [ -n "$BT_DIR" ] && [ -f "$BT_DIR/lib/apksigner.jar" ]; then
+  APKSIGNER=(java -jar "$BT_DIR/lib/apksigner.jar")
+elif [ -n "$BT_DIR" ] && [ -x "$BT_DIR/apksigner" ]; then
+  APKSIGNER=("$BT_DIR/apksigner")
+else
+  echo "error: apksigner not found" >&2
+  exit 1
+fi
 
 "$AAPT2" compile --dir "$ROOT/android/res" -o "$STAGE/res.zip"
 "$AAPT2" link -o "$STAGE/base.apk" \
@@ -74,11 +142,14 @@ FINAL="$OUT_DIR/Qalculate-rust-$VERSION_NAME-arm64.apk"
 
 KEYSTORE="${DEBUG_KEYSTORE:-$HOME/.config/.android/debug.keystore}"
 if [ ! -f "$KEYSTORE" ]; then
-  echo "error: debug keystore not found at $KEYSTORE" >&2
-  exit 1
+  echo ">>> generating debug keystore at $KEYSTORE"
+  mkdir -p "$(dirname "$KEYSTORE")"
+  keytool -genkeypair -keystore "$KEYSTORE" -storepass android \
+    -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+    -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
 fi
 
-java -jar "$PREFIX/share/java/apksigner.jar" sign \
+"${APKSIGNER[@]}" sign \
   --ks "$KEYSTORE" \
   --ks-key-alias androiddebugkey \
   --ks-pass pass:android \
@@ -88,6 +159,6 @@ java -jar "$PREFIX/share/java/apksigner.jar" sign \
   --out "$FINAL" \
   "$STAGE/unsigned.apk"
 
-java -jar "$PREFIX/share/java/apksigner.jar" verify --verbose "$FINAL" | grep -E "Verifies|Verified using"
+"${APKSIGNER[@]}" verify --verbose "$FINAL" | grep -E "Verifies|Verified using"
 echo "APK: $FINAL"
 ls -la "$FINAL"

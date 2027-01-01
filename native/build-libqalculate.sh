@@ -1,5 +1,7 @@
-#!/data/user/0/com.oc.ide/files/usr/bin/bash
-# Build libqalculate + its dependencies for Android ARM64 natively (Termux clang).
+#!/usr/bin/env bash
+# Build libqalculate + its dependencies for Android ARM64.
+# Works natively on Termux/Android (default clang) and cross-compiling on
+# Linux CI with the Android NDK (override CC/CXX/AR/RANLIB/STRIP/NM/LD/HOST).
 # Usage: native/build-libqalculate.sh [libqalculate-version]
 # Output prefix: $QALC_NATIVE_WORK/prefix/arm64-v8a
 set -euo pipefail
@@ -7,28 +9,36 @@ set -euo pipefail
 VERSION="${1:-5.13.2}"
 
 export PREFIX="${PREFIX:-/data/user/0/com.oc.ide/files/usr}"
-export PATH="$PREFIX/bin:$PATH"
+if [ -d "$PREFIX/bin" ]; then
+  export PATH="$PREFIX/bin:$PATH"
+fi
 WORK="${QALC_NATIVE_WORK:-$HOME/qalculate-native}"
 CACHE="$WORK/cache"
 BUILD="$WORK/build"
 OUT="$WORK/prefix/arm64-v8a"
-SHELL_BIN="$PREFIX/bin/sh"
+if [ -n "${SHELL_BIN:-}" ]; then
+  :
+elif [ -x "$PREFIX/bin/sh" ]; then
+  SHELL_BIN="$PREFIX/bin/sh"
+else
+  SHELL_BIN="/bin/sh"
+fi
 JOBS="${JOBS:-2}"
-HOST=aarch64-unknown-linux-android
+HOST="${HOST:-aarch64-unknown-linux-android}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 mkdir -p "$CACHE" "$BUILD" "$OUT"
 
-export CC=clang
-export CXX=clang++
-export AR=llvm-ar
-export RANLIB=llvm-ranlib
-export STRIP=llvm-strip
-export NM=llvm-nm
-export LD=ld.lld
-export CFLAGS="-O2 -fPIC"
-export CXXFLAGS="-O2 -fPIC"
-export LDFLAGS=""
+export CC="${CC:-clang}"
+export CXX="${CXX:-clang++}"
+export AR="${AR:-llvm-ar}"
+export RANLIB="${RANLIB:-llvm-ranlib}"
+export STRIP="${STRIP:-llvm-strip}"
+export NM="${NM:-llvm-nm}"
+export LD="${LD:-ld.lld}"
+export CFLAGS="${CFLAGS:--O2 -fPIC}"
+export CXXFLAGS="${CXXFLAGS:--O2 -fPIC}"
+export LDFLAGS="${LDFLAGS:-}"
 
 fetch() { # url file
   local url="$1" file="$CACHE/$2"
