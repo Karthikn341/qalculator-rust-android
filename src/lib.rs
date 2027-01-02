@@ -9,9 +9,6 @@ pub mod settings;
 pub mod state;
 
 #[cfg(target_os = "android")]
-use std::path::PathBuf;
-
-#[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "C" fn android_main(app: android_activity::AndroidApp) {
     android_logger::init_once(

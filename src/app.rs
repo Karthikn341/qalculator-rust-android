@@ -455,7 +455,6 @@ enum ListEvent {
         anchor: usize,
         cursor: usize,
     },
-    CopyResult(String),
     MenuOpen { id: u64, rect: Rect },
     Reorder { id: u64, target_index: usize },
 }
@@ -648,11 +647,6 @@ impl QalculateApp {
                         changed = true;
                     }
                 }
-                ListEvent::CopyResult(text) => {
-                    self.palette.dark.then_some(()); // keep palette referenced in debug builds
-                    changed |= false;
-                    let _ = text;
-                }
                 ListEvent::MenuOpen { id, rect } => {
                     if self.menu_for == Some(id) {
                         self.menu_for = None;
@@ -708,7 +702,7 @@ impl QalculateApp {
         );
         let menu_resp = ui.interact(
             menu_rect,
-            Id::new("top_menu_button"),
+            Id::unique("top_menu_button"),
             Sense::click(),
         );
         let menu_color = if menu_resp.is_pointer_button_down_on() {
@@ -745,7 +739,7 @@ impl QalculateApp {
             let chip_rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(widths[idx], chip_height));
             let resp = ui.interact(
                 chip_rect,
-                Id::new(("top_chip", idx)),
+                Id::unique(("top_chip", idx)),
                 Sense::click(),
             );
             if *highlight {
@@ -797,7 +791,7 @@ impl QalculateApp {
         let mut active_height = 0.0f32;
 
         // Sync external selection changes into egui's TextEdit state.
-        let input_id = Id::new(("calc_input", active_id));
+        let input_id = Id::unique(("calc_input", active_id));
         if self.state.selection_dirty {
             let anchor = self.state.input.anchor;
             let cursor = self.state.input.cursor;
@@ -932,7 +926,7 @@ impl QalculateApp {
             self.scroll_to_active = false;
         }
         let inner = scroll_out.inner;
-        let offset = inner.state.offset().y;
+        let offset = inner.state.clamped_offset().y;
         let active_top_screen = inner.inner_rect.top() + active_rel_top - offset;
         let active_bottom_screen = active_top_screen + active_height;
         self.snapped = active_bottom_screen <= inner.inner_rect.bottom() + 2.0
@@ -986,7 +980,7 @@ impl QalculateApp {
         );
         let handle_resp = ui.interact(
             handle_rect,
-            Id::new(("drag_handle", calc.id)),
+            Id::unique(("drag_handle", calc.id)),
             Sense::click_and_drag(),
         );
         paint_icon(
@@ -1044,7 +1038,7 @@ impl QalculateApp {
         );
         let menu_resp = ui.interact(
             menu_rect,
-            Id::new(("row_menu_button", calc.id)),
+            Id::unique(("row_menu_button", calc.id)),
             Sense::click(),
         );
         if menu_resp.is_pointer_button_down_on() || menu_resp.hovered() {
@@ -1182,7 +1176,7 @@ impl QalculateApp {
         }
         let result_resp = ui.interact(
             result_rect,
-            Id::new(("active_result", calc.id)),
+            Id::unique(("active_result", calc.id)),
             Sense::click(),
         );
         if (result_resp.secondary_clicked() || result_resp.long_touched())
@@ -1207,7 +1201,7 @@ impl QalculateApp {
     ) {
         let row_resp = ui.interact(
             row_rect,
-            Id::new(("passive_row", calc.id)),
+            Id::unique(("passive_row", calc.id)),
             Sense::click(),
         );
         let fill = if row_resp.is_pointer_button_down_on() || row_resp.hovered() {
@@ -1320,7 +1314,7 @@ impl QalculateApp {
         );
         let menu_resp = ui.interact(
             more_rect,
-            Id::new(("row_menu_button", calc.id)),
+            Id::unique(("row_menu_button", calc.id)),
             Sense::click(),
         );
         if menu_resp.is_pointer_button_down_on() || menu_resp.hovered() {
@@ -1368,10 +1362,10 @@ impl QalculateApp {
             (anchor.bottom() + 4.0).min(ctx.content_rect().bottom() - 170.0),
         );
         let popup = egui::Popup::new(
-            Id::new(("row_menu_popup", id)),
+            Id::unique(("row_menu_popup", id)),
             ctx.clone(),
             egui::PopupAnchor::Position(pos),
-            LayerId::new(Order::Foreground, Id::new("row_menu_layer")),
+            LayerId::new(Order::Foreground, Id::unique("row_menu_layer")),
         )
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -1478,7 +1472,7 @@ impl QalculateApp {
                 }
                 let resp = ui.interact(
                     btn_rect,
-                    Id::new(("sheet_tab", idx)),
+                    Id::unique(("sheet_tab", idx)),
                     Sense::click(),
                 );
                 let color = if idx == active_index {
@@ -1531,7 +1525,7 @@ impl QalculateApp {
                 Pos2::new(header_rect.left() + 4.0, header_rect.top() + 4.0),
                 Vec2::new(btn_w, 40.0),
             );
-            let resp = ui.interact(btn_rect, Id::new("sheet_tab_active"), Sense::click());
+            let resp = ui.interact(btn_rect, Id::unique("sheet_tab_active"), Sense::click());
             if resp.hovered() || resp.is_pointer_button_down_on() {
                 painter.rect_filled(
                     btn_rect,
@@ -1646,7 +1640,7 @@ impl QalculateApp {
             Pos2::new(header_rect.right() - 44.0, header_rect.center().y - 20.0),
             Vec2::new(40.0, 40.0),
         );
-        let close_resp = ui.interact(close_rect, Id::new("dismiss_autocomplete"), Sense::click());
+        let close_resp = ui.interact(close_rect, Id::unique("dismiss_autocomplete"), Sense::click());
         if close_resp.is_pointer_button_down_on() || close_resp.hovered() {
             painter.circle_filled(
                 close_rect.center(),
@@ -1675,8 +1669,8 @@ impl QalculateApp {
                 Pos2::new(right - btn_size.x, cy - btn_size.y / 2.0),
                 btn_size,
             );
-            let left_resp = ui.interact(left_rect, Id::new("aux_cursor_left"), Sense::click());
-            let right_resp = ui.interact(right_rect, Id::new("aux_cursor_right"), Sense::click());
+            let left_resp = ui.interact(left_rect, Id::unique("aux_cursor_left"), Sense::click());
+            let right_resp = ui.interact(right_rect, Id::unique("aux_cursor_right"), Sense::click());
             let left_shape = CornerRadius {
                 nw: 50,
                 ne: 10,
@@ -1730,8 +1724,8 @@ impl QalculateApp {
                 Pos2::new(right - btn_size.x, cy - btn_size.y / 2.0),
                 btn_size,
             );
-            let last_resp = ui.interact(left_rect, Id::new("aux_scroll_bottom"), Sense::click());
-            let active_resp = ui.interact(right_rect, Id::new("aux_scroll_active"), Sense::click());
+            let last_resp = ui.interact(left_rect, Id::unique("aux_scroll_bottom"), Sense::click());
+            let active_resp = ui.interact(right_rect, Id::unique("aux_scroll_active"), Sense::click());
             let left_shape = CornerRadius {
                 nw: 50,
                 ne: 10,
@@ -1847,7 +1841,7 @@ impl QalculateApp {
                 };
                 let resp = ui.interact(
                     cell_rect,
-                    Id::new(("keypad_key", section_idx, *key_id as usize, spec.row, spec.column)),
+                    Id::unique(("keypad_key", section_idx, *key_id as usize, spec.row, spec.column)),
                     Sense::click_and_drag(),
                 );
                 let is_current_press = self
@@ -2007,7 +2001,7 @@ impl QalculateApp {
                 // Draw on a foreground layer so it floats above the list/header.
                 let layer_painter = ui.ctx().layer_painter(LayerId::new(
                     Order::Foreground,
-                    Id::new("selector_popup_layer"),
+                    Id::unique("selector_popup_layer"),
                 ));
                 layer_painter.rect_filled(
                     popup_rect,
@@ -2079,7 +2073,7 @@ impl QalculateApp {
             Pos2::new(top_rect.left() + 4.0, top_rect.center().y - 24.0),
             Vec2::new(48.0, 48.0),
         );
-        let back_resp = ui.interact(back_rect, Id::new("settings_back"), Sense::click());
+        let back_resp = ui.interact(back_rect, Id::unique("settings_back"), Sense::click());
         if back_resp.hovered() || back_resp.is_pointer_button_down_on() {
             painter.circle_filled(back_rect.center(), 20.0, with_alpha(pal.on_surface, 24));
         }
@@ -2138,7 +2132,7 @@ impl QalculateApp {
                                     true,
                                     false,
                                     pal,
-                                    Id::new("setting_decimal_separator"),
+                                    Id::unique("setting_decimal_separator"),
                                 )
                                 .clicked()
                                 {
@@ -2152,7 +2146,7 @@ impl QalculateApp {
                                     false,
                                     false,
                                     pal,
-                                    Id::new("setting_multiplication_sign"),
+                                    Id::unique("setting_multiplication_sign"),
                                 )
                                 .clicked()
                                 {
@@ -2166,7 +2160,7 @@ impl QalculateApp {
                                     false,
                                     true,
                                     pal,
-                                    Id::new("setting_division_sign"),
+                                    Id::unique("setting_division_sign"),
                                 )
                                 .clicked()
                                 {
@@ -2183,7 +2177,7 @@ impl QalculateApp {
                                     true,
                                     true,
                                     pal,
-                                    Id::new("setting_preserve_format"),
+                                    Id::unique("setting_preserve_format"),
                                 )
                                 .clicked()
                                 {
@@ -2201,7 +2195,7 @@ impl QalculateApp {
                                     true,
                                     false,
                                     pal,
-                                    Id::new("setting_digit_grouping"),
+                                    Id::unique("setting_digit_grouping"),
                                 )
                                 .clicked()
                                 {
@@ -2222,7 +2216,7 @@ impl QalculateApp {
                                     false,
                                     false,
                                     pal,
-                                    Id::new("setting_negative_exponents"),
+                                    Id::unique("setting_negative_exponents"),
                                 )
                                 .clicked()
                                 {
@@ -2238,7 +2232,7 @@ impl QalculateApp {
                                     false,
                                     false,
                                     pal,
-                                    Id::new("setting_abbreviate_names"),
+                                    Id::unique("setting_abbreviate_names"),
                                 )
                                 .clicked()
                                 {
@@ -2254,7 +2248,7 @@ impl QalculateApp {
                                     false,
                                     false,
                                     pal,
-                                    Id::new("setting_spacious_output"),
+                                    Id::unique("setting_spacious_output"),
                                 )
                                 .clicked()
                                 {
@@ -2275,7 +2269,7 @@ impl QalculateApp {
                                     false,
                                     false,
                                     pal,
-                                    Id::new("setting_use_denominator_prefix"),
+                                    Id::unique("setting_use_denominator_prefix"),
                                 )
                                 .clicked()
                                 {
@@ -2291,7 +2285,7 @@ impl QalculateApp {
                                     false,
                                     false,
                                     pal,
-                                    Id::new("setting_place_units_separately"),
+                                    Id::unique("setting_place_units_separately"),
                                 )
                                 .clicked()
                                 {
@@ -2307,7 +2301,7 @@ impl QalculateApp {
                                     false,
                                     false,
                                     pal,
-                                    Id::new("setting_exp_display"),
+                                    Id::unique("setting_exp_display"),
                                 )
                                 .clicked()
                                 {
@@ -2321,7 +2315,7 @@ impl QalculateApp {
                                     false,
                                     true,
                                     pal,
-                                    Id::new("setting_interval_display"),
+                                    Id::unique("setting_interval_display"),
                                 )
                                 .clicked()
                                 {
@@ -2356,11 +2350,11 @@ impl QalculateApp {
         let mut open = true;
         let mut close = false;
         let mut dialog: Option<Dialog> = None;
-        let modal = Modal::new(Id::new("qalc_drawer_modal"))
+        let modal = Modal::new(Id::unique("qalc_drawer_modal"))
             .backdrop_color(Color32::from_black_alpha(82))
             .frame(Frame::NONE)
             .area(
-                Area::new(Id::new("qalc_drawer_area"))
+                Area::new(Id::unique("qalc_drawer_area"))
                     .fixed_pos(root.left_top())
                     .order(Order::Foreground),
             )
@@ -2489,7 +2483,7 @@ impl QalculateApp {
         let mut close_dialog = false;
 
         let card_w = (root.width() - 48.0).clamp(280.0, 560.0);
-        let modal = Modal::new(Id::new("qalc_dialog"))
+        let modal = Modal::new(Id::unique("qalc_dialog"))
             .backdrop_color(Color32::from_black_alpha(82))
             .frame(Frame::NONE)
             .show(ctx, |ui| {
@@ -3128,7 +3122,7 @@ fn draw_about_content(ui: &mut Ui, card_w: f32, version: &str, pal: Palette, ctx
             );
             let resp = ui.interact(
                 link_rect,
-                Id::new("about_github_link"),
+                Id::unique("about_github_link"),
                 Sense::click(),
             );
             if resp.hovered() {
@@ -3179,7 +3173,7 @@ fn draw_about_content(ui: &mut Ui, card_w: f32, version: &str, pal: Palette, ctx
             ui.painter().galley(lic_rect.left_top(), galley, pal.on_surface_variant);
             let resp = ui.interact(
                 lic_rect,
-                Id::new("about_license_link"),
+                Id::unique("about_license_link"),
                 Sense::click(),
             );
             if resp.hovered() {
@@ -3307,14 +3301,6 @@ fn paint_chevron(
     );
 }
 
-fn draw_text_color(ui: &Ui, text: &str, size: f32, color: Color32) {
-    let _ = ui.painter().layout_no_wrap(
-        text.to_string(),
-        egui::FontId::proportional(size),
-        color,
-    );
-}
-
 fn menu_item(
     ui: &mut Ui,
     width: f32,
@@ -3355,7 +3341,7 @@ fn drawer_item(
     selected: bool,
     pal: Palette,
 ) -> egui::Response {
-    let resp = ui.interact(rect, Id::new(("drawer_item", label)), Sense::click());
+    let resp = ui.interact(rect, Id::unique(("drawer_item", label)), Sense::click());
     if selected {
         painter.rect_filled(rect, CornerRadius::same(28), pal.secondary_container);
     } else if resp.hovered() || resp.is_pointer_button_down_on() {
@@ -3425,43 +3411,6 @@ fn radio_row(
         pal.on_surface,
     );
     resp
-}
-
-fn simple_dialog_text(ui: &mut Ui, width: f32, text: &str, pal: Palette) {
-    Frame::new()
-        .inner_margin(Margin::symmetric(24, 0))
-        .show(ui, |ui| {
-            ui.set_width(width - 48.0);
-            let galley = ui.painter().layout(
-                text.to_string(),
-                egui::FontId::proportional(14.0),
-                pal.on_surface_variant,
-                width - 48.0,
-            );
-            let h = galley.size().y;
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width - 48.0, h), Sense::hover());
-            ui.painter().galley(rect.left_top(), galley, pal.on_surface_variant);
-        });
-    ui.add_space(24.0);
-}
-
-fn dialog_buttons(
-    ui: &mut Ui,
-    width: f32,
-    label: &str,
-    pal: Palette,
-    close: &mut bool,
-) {
-    Frame::new()
-        .inner_margin(Margin::symmetric(24, 24))
-        .show(ui, |ui| {
-            ui.set_width(width - 48.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if text_button(ui, label, pal.primary, pal).clicked() {
-                    *close = true;
-                }
-            });
-        });
 }
 
 fn text_button(ui: &mut Ui, label: &str, color: Color32, pal: Palette) -> egui::Response {

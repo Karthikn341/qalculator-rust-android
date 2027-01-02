@@ -5,7 +5,15 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    paths-ignore:
+      - "**.md"
+      - "graphify-out/**"
+      - ".opencode-backups/**"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: write
@@ -47,6 +55,10 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      QALC_NATIVE_WORK: ${{ github.workspace }}/.ci-cache/qalculate-native
+      QALC_PREFIX: ${{ github.workspace }}/.ci-cache/qalculate-native/prefix/arm64-v8a
     steps:
       - uses: actions/checkout@v4
 
@@ -56,7 +68,8 @@ jobs:
           distribution: "temurin"
           java-version: "${{ env.JAVA_VERSION }}"
 
-      - name: Install Android SDK packages
+      - name: Locate Android SDK
+        id: sdk
         run: |
           for d in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk "$HOME/Android/Sdk"; do
             if [ -n "$d" ] && [ -d "$d" ]; then
@@ -71,6 +84,27 @@ jobs:
           fi
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "sdk=$ANDROID_HOME" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Android SDK packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.sdk.outputs.sdk }}/platforms/android-${{ env.ANDROID_API }}
+            ${{ steps.sdk.outputs.sdk }}/build-tools/${{ env.SDK_BUILD_TOOLS }}
+            ${{ steps.sdk.outputs.sdk }}/ndk/${{ env.NDK_VERSION }}
+          key: ${{ runner.os }}-android-sdk-${{ env.ANDROID_API }}-${{ env.SDK_BUILD_TOOLS }}-${{ env.NDK_VERSION }}
+
+      - name: Install missing Android SDK packages
+        run: |
+          missing=0
+          [ -d "$ANDROID_HOME/platforms/android-${ANDROID_API}" ] || missing=1
+          [ -d "$ANDROID_HOME/build-tools/${SDK_BUILD_TOOLS}" ] || missing=1
+          [ -d "$ANDROID_HOME/ndk/${NDK_VERSION}" ] || missing=1
+          if [ "$missing" = "0" ]; then
+            echo "Android SDK packages restored from cache"
+            exit 0
+          fi
 
           SDKMANAGER="$(command -v sdkmanager || true)"
           if [ -z "$SDKMANAGER" ]; then
@@ -91,9 +125,30 @@ jobs:
           target: aarch64-linux-android
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: android-arm64
+
+      - name: Cache native libqalculate + dependencies
+        id: native-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.QALC_NATIVE_WORK }}/prefix/arm64-v8a
+            ${{ env.QALC_NATIVE_WORK }}/cache
+          key: ${{ runner.os }}-libqalculate-${{ env.LIBQALCULATE_VERSION }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('native/build-libqalculate.sh', 'native/patches/**') }}
 
       - name: Install native build dependencies
+        if: steps.native-cache.outputs.cache-hit != 'true'
         run: |
+          missing=0
+          for cmd in autoconf automake libtoolize m4 pkg-config python3 zip unzip cmake ninja patch curl; do
+            command -v "$cmd" >/dev/null 2>&1 || missing=1
+          done
+          if [ "$missing" = "0" ]; then
+            echo "Native build dependencies already installed"
+            exit 0
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
             autoconf automake libtool m4 pkg-config \
@@ -123,7 +178,25 @@ jobs:
           echo "HOST=aarch64-unknown-linux-android" >> "$GITHUB_OUTPUT"
           echo "SYSROOT=$TC/sysroot" >> "$GITHUB_OUTPUT"
 
+      - name: Ensure cached native prefix
+        if: steps.native-cache.outputs.cache-hit == 'true'
+        env:
+          SYSROOT: ${{ steps.ndk.outputs.SYSROOT }}
+        run: |
+          test -f "${QALC_PREFIX}/lib/libqalculate.so"
+          LIBCXX_DST="${QALC_PREFIX}/lib/libc++_shared.so"
+          if [ ! -f "$LIBCXX_DST" ]; then
+            NDK_LIBCXX="${SYSROOT}/usr/lib/aarch64-linux-android/libc++_shared.so"
+            if [ ! -f "$NDK_LIBCXX" ]; then
+              echo "error: libc++_shared.so not found at $NDK_LIBCXX" >&2
+              exit 1
+            fi
+            mkdir -p "$(dirname "$LIBCXX_DST")"
+            cp "$NDK_LIBCXX" "$LIBCXX_DST"
+          fi
+
       - name: Build native libqalculate + deps (GMP, MPFR, libiconv, libxml2)
+        if: steps.native-cache.outputs.cache-hit != 'true'
         env:
           CC: ${{ steps.ndk.outputs.CC }}
           CXX: ${{ steps.ndk.outputs.CXX }}
@@ -134,9 +207,7 @@ jobs:
           LD: ${{ steps.ndk.outputs.LD }}
           HOST: ${{ steps.ndk.outputs.HOST }}
           SYSROOT: ${{ steps.ndk.outputs.SYSROOT }}
-          QALC_NATIVE_WORK: ${{ runner.temp }}/qalculate-native
           JOBS: 4
-          FORCE_REBUILD: 1
         run: |
           export CFLAGS="-O2 -fPIC --sysroot=${SYSROOT}"
           export CXXFLAGS="-O2 -fPIC --sysroot=${SYSROOT}"
@@ -160,15 +231,11 @@ jobs:
           AR: ${{ steps.ndk.outputs.AR }}
           RANLIB: ${{ steps.ndk.outputs.RANLIB }}
           CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: ${{ steps.ndk.outputs.CC }}
-          CARGO_TARGET_DIR: ${{ runner.temp }}/qalculate-rust-target
-          QALC_PREFIX: ${{ runner.temp }}/qalculate-native/prefix/arm64-v8a
         run: bash scripts/build-rust.sh
 
       - name: Package and sign APK
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/qalculate-rust-target
-          QALC_PREFIX: ${{ runner.temp }}/qalculate-native/prefix/arm64-v8a
-          LIBCXX_SHARED: ${{ runner.temp }}/qalculate-native/prefix/arm64-v8a/lib/libc++_shared.so
+          LIBCXX_SHARED: ${{ env.QALC_PREFIX }}/lib/libc++_shared.so
           VERSION_NAME: 0.1.0
           VERSION_CODE: 1
         run: bash scripts/package-apk.sh
