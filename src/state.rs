@@ -898,6 +898,21 @@ impl AppState {
         self.activate_calculation(new_id, engine, false);
     }
 
+    pub fn move_calculation(&mut self, id: u64, target_index: usize) {
+        let Some(pos) = self.calculations.iter().position(|c| c.id == id) else {
+            return;
+        };
+        if self.calculations.is_empty() {
+            return;
+        }
+        let target = target_index.min(self.calculations.len() - 1);
+        if pos == target {
+            return;
+        }
+        let item = self.calculations.remove(pos);
+        self.calculations.insert(target, item);
+    }
+
     pub fn clear_history(&mut self, engine: &mut EngineClient) {
         let new_id = self.new_blank();
         self.calculations = vec![Calculation::blank(new_id)];

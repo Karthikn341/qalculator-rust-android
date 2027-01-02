@@ -412,6 +412,12 @@ fn paint_icon(painter: &Painter, center: Pos2, size: f32, icon: Icon, color: Col
 // ----------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    Calculator,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dialog {
     None,
     Angle,
@@ -419,8 +425,12 @@ enum Dialog {
     Fraction,
     Approximation,
     ClearHistory,
-    SettingsInfo,
     About,
+    SetDecimalSeparator,
+    SetMultiplicationSign,
+    SetDivisionSign,
+    SetExpDisplay,
+    SetIntervalDisplay,
 }
 
 struct PressedKey {
@@ -447,6 +457,7 @@ enum ListEvent {
     },
     CopyResult(String),
     MenuOpen { id: u64, rect: Rect },
+    Reorder { id: u64, target_index: usize },
 }
 
 #[derive(Default)]
@@ -469,6 +480,7 @@ pub struct QalculateApp {
     storage_path: Option<PathBuf>,
     keypads: Vec<KeypadDefinition>,
     palette: Palette,
+    screen: Screen,
     drawer_open: bool,
     dialog: Dialog,
     tab_expanded: bool,
@@ -517,6 +529,7 @@ impl QalculateApp {
             storage_path,
             keypads: keypad_list,
             palette,
+            screen: Screen::Calculator,
             drawer_open: false,
             dialog: Dialog::None,
             tab_expanded: false,
@@ -648,6 +661,10 @@ impl QalculateApp {
                         self.menu_for = Some(id);
                         self.menu_anchor = Some(rect);
                     }
+                }
+                ListEvent::Reorder { id, target_index } => {
+                    self.state.move_calculation(id, target_index);
+                    changed = true;
                 }
             }
         }
@@ -850,6 +867,12 @@ impl QalculateApp {
                             let start_y = canvas.top() + (content_h - total_h).max(0.0) + 4.0;
                             let mut y = start_y;
                             let mut active_screen_rect: Option<Rect> = None;
+                            let mut row_centers: Vec<f32> = Vec::with_capacity(calculations.len());
+                            let mut center_y = start_y;
+                            for h in &heights {
+                                row_centers.push(center_y + h / 2.0);
+                                center_y += h + 4.0;
+                            }
 
                             for (idx, calc) in calculations.iter().enumerate() {
                                 let h = heights[idx];
@@ -877,6 +900,8 @@ impl QalculateApp {
                                         pal,
                                         want_focus && !focus_guard,
                                         &ctx,
+                                        idx,
+                                        &row_centers,
                                     );
                                 } else {
                                     self.paint_passive_row(
@@ -887,6 +912,8 @@ impl QalculateApp {
                                         stacked_flags[idx],
                                         &mut events,
                                         pal,
+                                        idx == 0,
+                                        idx + 1 == calculations.len(),
                                     );
                                 }
                                 y += h + 4.0;
@@ -934,6 +961,8 @@ impl QalculateApp {
         pal: Palette,
         want_focus: bool,
         ctx: &Context,
+        current_idx: usize,
+        row_centers: &[f32],
     ) {
         painter.rect_filled(row_rect, CornerRadius::same(16), pal.secondary_container);
 
@@ -950,14 +979,46 @@ impl QalculateApp {
             egui::FontId::proportional(11.0),
             pal.on_surface_variant,
         );
-        // Drag indicator placeholder (reordering is deferred).
+        // Drag handle for reordering calculations.
+        let handle_rect = Rect::from_min_size(
+            Pos2::new(row_rect.left(), row_rect.top()),
+            Vec2::new(40.0, row_rect.height()),
+        );
+        let handle_resp = ui.interact(
+            handle_rect,
+            Id::new(("drag_handle", calc.id)),
+            Sense::click_and_drag(),
+        );
         paint_icon(
             painter,
             Pos2::new(row_rect.left() + 20.0, row_rect.top() + row_rect.height() * 0.44),
             20.0,
             Icon::DragIndicator,
-            with_alpha(pal.on_surface_variant, 180),
+            if handle_resp.dragged() || handle_resp.is_pointer_button_down_on() {
+                pal.on_surface
+            } else {
+                with_alpha(pal.on_surface_variant, 180)
+            },
         );
+        if handle_resp.dragged() {
+            if let Some(pointer_y) = ctx.input(|i| i.pointer.interact_pos()).map(|p| p.y) {
+                let mut nearest = current_idx;
+                let mut best = f32::INFINITY;
+                for (i, cy) in row_centers.iter().enumerate() {
+                    let d = (pointer_y - *cy).abs();
+                    if d < best {
+                        best = d;
+                        nearest = i;
+                    }
+                }
+                if nearest != current_idx {
+                    events.push(ListEvent::Reorder {
+                        id: calc.id,
+                        target_index: nearest,
+                    });
+                }
+            }
+        }
         let divider_x = row_rect.left() + 40.5;
         painter.line_segment(
             [
@@ -1141,6 +1202,8 @@ impl QalculateApp {
         stacked: bool,
         events: &mut Vec<ListEvent>,
         pal: Palette,
+        top_rounded: bool,
+        bottom_rounded: bool,
     ) {
         let row_resp = ui.interact(
             row_rect,
@@ -1152,7 +1215,13 @@ impl QalculateApp {
         } else {
             pal.surface_container_low
         };
-        painter.rect_filled(row_rect, CornerRadius::same(4), fill);
+        let radius = CornerRadius {
+            nw: if top_rounded { 16 } else { 4 },
+            ne: if top_rounded { 16 } else { 4 },
+            sw: if bottom_rounded { 16 } else { 4 },
+            se: if bottom_rounded { 16 } else { 4 },
+        };
+        painter.rect_filled(row_rect, radius, fill);
 
         let number_text = self
             .state
@@ -1994,6 +2063,287 @@ impl QalculateApp {
     }
 
     // ------------------------------------------------------------------------
+    // Settings screen
+    // ------------------------------------------------------------------------
+
+    fn draw_settings_screen(&mut self, ui: &mut Ui, root: Rect) -> bool {
+        let pal = self.palette;
+        let painter = ui.painter().with_clip_rect(root);
+        painter.rect_filled(root, CornerRadius::ZERO, pal.surface);
+
+        // Top app bar with back arrow and "Settings".
+        let top_h = 64.0;
+        let top_rect = Rect::from_min_size(root.min, Vec2::new(root.width(), top_h));
+        painter.rect_filled(top_rect, CornerRadius::ZERO, pal.surface);
+        let back_rect = Rect::from_min_size(
+            Pos2::new(top_rect.left() + 4.0, top_rect.center().y - 24.0),
+            Vec2::new(48.0, 48.0),
+        );
+        let back_resp = ui.interact(back_rect, Id::new("settings_back"), Sense::click());
+        if back_resp.hovered() || back_resp.is_pointer_button_down_on() {
+            painter.circle_filled(back_rect.center(), 20.0, with_alpha(pal.on_surface, 24));
+        }
+        paint_icon(
+            &painter,
+            back_rect.center(),
+            24.0,
+            Icon::ArrowLeft,
+            pal.on_surface,
+        );
+        if back_resp.clicked() {
+            self.screen = Screen::Calculator;
+        }
+        painter.text(
+            Pos2::new(top_rect.left() + 56.0, top_rect.center().y),
+            Align2::LEFT_CENTER,
+            "Settings",
+            egui::FontId::proportional(22.0),
+            pal.on_surface,
+        );
+
+        let mut s = self.state.settings.clone();
+        let mut changed = false;
+        let mut open_dialog: Option<Dialog> = None;
+        let body_rect = Rect::from_min_max(
+            Pos2::new(root.left(), top_rect.bottom()),
+            root.max,
+        );
+
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(body_rect)
+                .layout(Layout::top_down(Align::Min)),
+            |ui| {
+                ui.set_clip_rect(body_rect);
+                ScrollArea::vertical()
+                    .id_salt("settings_scroll")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let pad = 16.0;
+                        let w = (ui.available_width() - pad * 2.0).max(120.0);
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            ui.vertical(|ui| {
+                                ui.set_width(w);
+                                ui.spacing_mut().item_spacing.y = 3.0;
+
+                                settings_heading(ui, w, "General", pal);
+                                if settings_enum_item(
+                                    ui,
+                                    w,
+                                    "Decimal separator",
+                                    decimal_label(s.decimal_separator),
+                                    true,
+                                    false,
+                                    pal,
+                                    Id::new("setting_decimal_separator"),
+                                )
+                                .clicked()
+                                {
+                                    open_dialog = Some(Dialog::SetDecimalSeparator);
+                                }
+                                if settings_enum_item(
+                                    ui,
+                                    w,
+                                    "Multiplication sign",
+                                    mul_label(s.multiplication_sign),
+                                    false,
+                                    false,
+                                    pal,
+                                    Id::new("setting_multiplication_sign"),
+                                )
+                                .clicked()
+                                {
+                                    open_dialog = Some(Dialog::SetMultiplicationSign);
+                                }
+                                if settings_enum_item(
+                                    ui,
+                                    w,
+                                    "Division sign",
+                                    div_label(s.division_sign),
+                                    false,
+                                    true,
+                                    pal,
+                                    Id::new("setting_division_sign"),
+                                )
+                                .clicked()
+                                {
+                                    open_dialog = Some(Dialog::SetDivisionSign);
+                                }
+
+                                settings_heading(ui, w, "Calculation", pal);
+                                if settings_switch_item(
+                                    ui,
+                                    w,
+                                    "Preserve structure",
+                                    Some("Preserve the input structure as much as possible"),
+                                    s.preserve_format,
+                                    true,
+                                    true,
+                                    pal,
+                                    Id::new("setting_preserve_format"),
+                                )
+                                .clicked()
+                                {
+                                    s.preserve_format = !s.preserve_format;
+                                    changed = true;
+                                }
+
+                                settings_heading(ui, w, "Output", pal);
+                                if settings_switch_item(
+                                    ui,
+                                    w,
+                                    "Digit grouping",
+                                    None,
+                                    s.digit_grouping,
+                                    true,
+                                    false,
+                                    pal,
+                                    Id::new("setting_digit_grouping"),
+                                )
+                                .clicked()
+                                {
+                                    s.digit_grouping = !s.digit_grouping;
+                                    changed = true;
+                                }
+                                let neg_support = format!(
+                                    "Print A{}B⁻¹ instead of A{}B",
+                                    s.multiplication_sign_string(),
+                                    s.division_sign_string()
+                                );
+                                if settings_switch_item(
+                                    ui,
+                                    w,
+                                    "Negative exponents",
+                                    Some(&neg_support),
+                                    s.negative_exponents,
+                                    false,
+                                    false,
+                                    pal,
+                                    Id::new("setting_negative_exponents"),
+                                )
+                                .clicked()
+                                {
+                                    s.negative_exponents = !s.negative_exponents;
+                                    changed = true;
+                                }
+                                if settings_switch_item(
+                                    ui,
+                                    w,
+                                    "Abbreviate names",
+                                    Some("Print m instead of meter"),
+                                    s.abbreviate_names,
+                                    false,
+                                    false,
+                                    pal,
+                                    Id::new("setting_abbreviate_names"),
+                                )
+                                .clicked()
+                                {
+                                    s.abbreviate_names = !s.abbreviate_names;
+                                    changed = true;
+                                }
+                                if settings_switch_item(
+                                    ui,
+                                    w,
+                                    "Spacious output",
+                                    Some("Use more spaces to improve readability"),
+                                    s.spacious_output,
+                                    false,
+                                    false,
+                                    pal,
+                                    Id::new("setting_spacious_output"),
+                                )
+                                .clicked()
+                                {
+                                    s.spacious_output = !s.spacious_output;
+                                    changed = true;
+                                }
+                                let prefix_support = format!(
+                                    "Print km{}ms instead of Mm{}s",
+                                    s.division_sign_string(),
+                                    s.division_sign_string()
+                                );
+                                if settings_switch_item(
+                                    ui,
+                                    w,
+                                    "Allow prefix in denominator",
+                                    Some(&prefix_support),
+                                    s.use_denominator_prefix,
+                                    false,
+                                    false,
+                                    pal,
+                                    Id::new("setting_use_denominator_prefix"),
+                                )
+                                .clicked()
+                                {
+                                    s.use_denominator_prefix = !s.use_denominator_prefix;
+                                    changed = true;
+                                }
+                                if settings_switch_item(
+                                    ui,
+                                    w,
+                                    "Isolate units",
+                                    Some("Place units at the end of the result"),
+                                    s.place_units_separately,
+                                    false,
+                                    false,
+                                    pal,
+                                    Id::new("setting_place_units_separately"),
+                                )
+                                .clicked()
+                                {
+                                    s.place_units_separately = !s.place_units_separately;
+                                    changed = true;
+                                }
+                                let exp_label = exp_display_label(s.exp_display, &s);
+                                if settings_enum_item(
+                                    ui,
+                                    w,
+                                    "Exp display",
+                                    &exp_label,
+                                    false,
+                                    false,
+                                    pal,
+                                    Id::new("setting_exp_display"),
+                                )
+                                .clicked()
+                                {
+                                    open_dialog = Some(Dialog::SetExpDisplay);
+                                }
+                                if settings_enum_item(
+                                    ui,
+                                    w,
+                                    "Interval display",
+                                    interval_label(s.interval_display),
+                                    false,
+                                    true,
+                                    pal,
+                                    Id::new("setting_interval_display"),
+                                )
+                                .clicked()
+                                {
+                                    open_dialog = Some(Dialog::SetIntervalDisplay);
+                                }
+                                ui.add_space(24.0);
+                            });
+                        });
+                    });
+            },
+        );
+
+        if let Some(dialog) = open_dialog {
+            self.dialog = dialog;
+        }
+        if changed {
+            self.state.update_settings(s, &mut self.engine);
+        }
+        changed
+    }
+
+    // ------------------------------------------------------------------------
     // Drawer & dialogs
     // ------------------------------------------------------------------------
 
@@ -2030,11 +2380,15 @@ impl QalculateApp {
                     },
                     pal.surface_container_low,
                 );
-                // Logo circle.
+                // Logo (80 dp) with a soft circular shadow like the reference drawer.
                 let logo_center = Pos2::new(panel_rect.left() + drawer_w / 2.0, panel_rect.top() + 70.0);
-                painter.circle_filled(logo_center, 40.0, pal.surface_container_highest);
-                painter.circle_stroke(logo_center, 40.0, Stroke::new(1.0, pal.outline_variant));
-                paint_icon(&painter, logo_center, 38.0, Icon::Calculate, pal.primary);
+                painter.circle_filled(
+                    logo_center + Vec2::new(0.0, 3.0),
+                    42.0,
+                    Color32::from_black_alpha(60),
+                );
+                let logo_rect = Rect::from_center_size(logo_center, Vec2::splat(80.0));
+                paint_logo(&painter, logo_rect);
 
                 let item_w = (drawer_w - 24.0).max(100.0);
                 let item_x = panel_rect.left() + 12.0;
@@ -2045,10 +2399,11 @@ impl QalculateApp {
                     Rect::from_min_size(Pos2::new(item_x, y), Vec2::new(item_w, 56.0)),
                     Icon::Calculate,
                     "Calculator",
-                    true,
+                    self.screen == Screen::Calculator,
                     pal,
                 );
                 if calc_resp.clicked() {
+                    self.screen = Screen::Calculator;
                     close = true;
                 }
                 y += 56.0;
@@ -2074,6 +2429,7 @@ impl QalculateApp {
                 );
                 if clear_resp.clicked() {
                     dialog = Some(Dialog::ClearHistory);
+                    close = true;
                 }
                 let div_y = bottom_y + 56.0;
                 painter.line_segment(
@@ -2093,7 +2449,7 @@ impl QalculateApp {
                     pal,
                 );
                 if settings_resp.clicked() {
-                    dialog = Some(Dialog::SettingsInfo);
+                    self.screen = Screen::Settings;
                     close = true;
                 }
                 let about_resp = drawer_item(
@@ -2286,25 +2642,108 @@ impl QalculateApp {
                                         });
                                     });
                             }
-                            Dialog::SettingsInfo => {
-                                dialog_title(ui, card_w, "Settings", pal);
-                                simple_dialog_text(
-                                    ui,
-                                    card_w,
-                                    "The full Settings screen is not included in this calculator build. Use the top bar chips to change angle unit, numerical display, fraction format and approximation mode.",
-                                    pal,
-                                );
-                                dialog_buttons(ui, card_w, "Close", pal, &mut close_dialog);
-                            }
                             Dialog::About => {
-                                dialog_title(ui, card_w, "Qalculate!", pal);
                                 let version = self.engine.version.clone();
-                                let text = format!(
-                                    "Qalculate! for Android — native Rust + egui UI backed by libqalculate {}.\n\nInspired by Qalculate! for Android by Jeroen Herkenhoff.",
-                                    version
-                                );
-                                simple_dialog_text(ui, card_w, &text, pal);
-                                dialog_buttons(ui, card_w, "Close", pal, &mut close_dialog);
+                                draw_about_content(ui, card_w, &version, pal, ctx);
+                            }
+                            Dialog::SetDecimalSeparator => {
+                                dialog_title(ui, card_w, "Decimal separator", pal);
+                                let mut s = self.state.settings.clone();
+                                for (value, label) in [
+                                    (crate::settings::DecimalSeparator::Dot, "Dot"),
+                                    (crate::settings::DecimalSeparator::Comma, "Comma"),
+                                ] {
+                                    if radio_row(ui, card_w, label, s.decimal_separator == value, pal)
+                                        .clicked()
+                                    {
+                                        s.decimal_separator = value;
+                                        selected_settings = Some(s.clone());
+                                        close_dialog = true;
+                                    }
+                                }
+                            }
+                            Dialog::SetMultiplicationSign => {
+                                dialog_title(ui, card_w, "Multiplication sign", pal);
+                                let mut s = self.state.settings.clone();
+                                for (value, label) in [
+                                    (crate::settings::MultiplicationSign::Dot, "Dot"),
+                                    (crate::settings::MultiplicationSign::X, "Times"),
+                                    (crate::settings::MultiplicationSign::Asterisk, "Asterisk"),
+                                    (crate::settings::MultiplicationSign::AltDot, "Alt. dot"),
+                                ] {
+                                    if radio_row(ui, card_w, label, s.multiplication_sign == value, pal)
+                                        .clicked()
+                                    {
+                                        s.multiplication_sign = value;
+                                        selected_settings = Some(s.clone());
+                                        close_dialog = true;
+                                    }
+                                }
+                            }
+                            Dialog::SetDivisionSign => {
+                                dialog_title(ui, card_w, "Division sign", pal);
+                                let mut s = self.state.settings.clone();
+                                for (value, label) in [
+                                    (crate::settings::DivisionSign::Division, "Division"),
+                                    (crate::settings::DivisionSign::Slash, "Slash"),
+                                    (
+                                        crate::settings::DivisionSign::DivisionSlash,
+                                        "Division slash",
+                                    ),
+                                ] {
+                                    if radio_row(ui, card_w, label, s.division_sign == value, pal)
+                                        .clicked()
+                                    {
+                                        s.division_sign = value;
+                                        selected_settings = Some(s.clone());
+                                        close_dialog = true;
+                                    }
+                                }
+                            }
+                            Dialog::SetExpDisplay => {
+                                dialog_title(ui, card_w, "Exp display", pal);
+                                let mut s = self.state.settings.clone();
+                                let mul = s.multiplication_sign_string();
+                                let labels = [
+                                    (
+                                        crate::settings::ExpDisplay::PowerOf10,
+                                        format!("2.3{mul}10³"),
+                                    ),
+                                    (crate::settings::ExpDisplay::LowercaseE, "2.3e3".to_string()),
+                                    (crate::settings::ExpDisplay::UppercaseE, "2.3E3".to_string()),
+                                ];
+                                for (value, label) in labels {
+                                    if radio_row(ui, card_w, &label, s.exp_display == value, pal)
+                                        .clicked()
+                                    {
+                                        s.exp_display = value;
+                                        selected_settings = Some(s.clone());
+                                        close_dialog = true;
+                                    }
+                                }
+                            }
+                            Dialog::SetIntervalDisplay => {
+                                dialog_title(ui, card_w, "Interval display", pal);
+                                let mut s = self.state.settings.clone();
+                                for (value, label) in [
+                                    (crate::settings::IntervalDisplay::Concise, "Concise"),
+                                    (crate::settings::IntervalDisplay::Interval, "Interval"),
+                                    (crate::settings::IntervalDisplay::PlusMinus, "Plus minus"),
+                                    (crate::settings::IntervalDisplay::Midpoint, "Midpoint"),
+                                    (crate::settings::IntervalDisplay::Relative, "Relative"),
+                                    (
+                                        crate::settings::IntervalDisplay::SignificantDigits,
+                                        "Significant digits",
+                                    ),
+                                ] {
+                                    if radio_row(ui, card_w, label, s.interval_display == value, pal)
+                                        .clicked()
+                                    {
+                                        s.interval_display = value;
+                                        selected_settings = Some(s.clone());
+                                        close_dialog = true;
+                                    }
+                                }
                             }
                             Dialog::None => {}
                         }
@@ -2328,6 +2767,431 @@ impl QalculateApp {
         }
         changed
     }
+}
+
+// ----------------------------------------------------------------------------
+// Settings screen helpers
+// ----------------------------------------------------------------------------
+
+fn decimal_label(value: crate::settings::DecimalSeparator) -> &'static str {
+    use crate::settings::DecimalSeparator as V;
+    match value {
+        V::Dot => "Dot",
+        V::Comma => "Comma",
+    }
+}
+
+fn mul_label(value: crate::settings::MultiplicationSign) -> &'static str {
+    use crate::settings::MultiplicationSign as V;
+    match value {
+        V::Dot => "Dot",
+        V::X => "Times",
+        V::Asterisk => "Asterisk",
+        V::AltDot => "Alt. dot",
+    }
+}
+
+fn div_label(value: crate::settings::DivisionSign) -> &'static str {
+    use crate::settings::DivisionSign as V;
+    match value {
+        V::DivisionSlash => "Division slash",
+        V::Slash => "Slash",
+        V::Division => "Division",
+    }
+}
+
+fn exp_display_label(value: crate::settings::ExpDisplay, settings: &Settings) -> String {
+    use crate::settings::ExpDisplay as V;
+    match value {
+        V::PowerOf10 => format!("2.3{}10³", settings.multiplication_sign_string()),
+        V::LowercaseE => "2.3e3".to_string(),
+        V::UppercaseE => "2.3E3".to_string(),
+    }
+}
+
+fn interval_label(value: crate::settings::IntervalDisplay) -> &'static str {
+    use crate::settings::IntervalDisplay as V;
+    match value {
+        V::Concise => "Concise",
+        V::Interval => "Interval",
+        V::PlusMinus => "Plus minus",
+        V::Midpoint => "Midpoint",
+        V::Relative => "Relative",
+        V::SignificantDigits => "Significant digits",
+    }
+}
+
+fn segmented_radius(top: bool, bottom: bool) -> CornerRadius {
+    let top_r = if top { 16 } else { 6 };
+    let bottom_r = if bottom { 16 } else { 6 };
+    CornerRadius {
+        nw: top_r,
+        ne: top_r,
+        sw: bottom_r,
+        se: bottom_r,
+    }
+}
+
+fn settings_heading(ui: &mut Ui, width: f32, text: &str, pal: Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+    ui.painter().text(
+        Pos2::new(rect.left() + 16.0, rect.top() + 24.0),
+        Align2::LEFT_TOP,
+        text,
+        egui::FontId::proportional(16.0),
+        pal.tertiary,
+    );
+}
+
+fn settings_enum_item(
+    ui: &mut Ui,
+    width: f32,
+    title: &str,
+    value: &str,
+    top: bool,
+    bottom: bool,
+    pal: Palette,
+    id: Id,
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 72.0), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click());
+    let painter = ui.painter();
+    let fill = if resp.hovered() || resp.is_pointer_button_down_on() {
+        pal.blended(pal.surface_container_lowest, pal.dark, 0.06)
+    } else {
+        pal.surface_container_lowest
+    };
+    painter.rect_filled(rect, segmented_radius(top, bottom), fill);
+    painter.text(
+        Pos2::new(rect.left() + 16.0, rect.top() + 26.0),
+        Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(16.0),
+        pal.on_surface,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 16.0, rect.top() + 50.0),
+        Align2::LEFT_CENTER,
+        value,
+        egui::FontId::proportional(14.0),
+        pal.on_surface_variant,
+    );
+    resp
+}
+
+fn settings_switch_item(
+    ui: &mut Ui,
+    width: f32,
+    title: &str,
+    supporting: Option<&str>,
+    checked: bool,
+    top: bool,
+    bottom: bool,
+    pal: Palette,
+    id: Id,
+) -> egui::Response {
+    let height = if supporting.is_some() { 72.0 } else { 56.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click());
+    let painter = ui.painter();
+    let fill = if resp.hovered() || resp.is_pointer_button_down_on() {
+        pal.blended(pal.surface_container_lowest, pal.dark, 0.06)
+    } else {
+        pal.surface_container_lowest
+    };
+    painter.rect_filled(rect, segmented_radius(top, bottom), fill);
+    if let Some(support) = supporting {
+        painter.text(
+            Pos2::new(rect.left() + 16.0, rect.top() + 26.0),
+            Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(16.0),
+            pal.on_surface,
+        );
+        painter.text(
+            Pos2::new(rect.left() + 16.0, rect.top() + 50.0),
+            Align2::LEFT_CENTER,
+            support,
+            egui::FontId::proportional(13.0),
+            pal.on_surface_variant,
+        );
+    } else {
+        painter.text(
+            Pos2::new(rect.left() + 16.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            egui::FontId::proportional(16.0),
+            pal.on_surface,
+        );
+    }
+    // Material 3 switch (52 x 32 track, thumb 24 / 16).
+    let track = Rect::from_min_size(
+        Pos2::new(rect.right() - 16.0 - 52.0, rect.center().y - 16.0),
+        Vec2::new(52.0, 32.0),
+    );
+    if checked {
+        painter.rect_filled(track, CornerRadius::same(16), pal.primary);
+    } else {
+        painter.rect_filled(track, CornerRadius::same(16), pal.surface_container_highest);
+        painter.rect_stroke(
+            track,
+            CornerRadius::same(16),
+            Stroke::new(2.0, pal.outline),
+            StrokeKind::Inside,
+        );
+    }
+    if checked {
+        painter.circle_filled(
+            Pos2::new(track.right() - 16.0, track.center().y),
+            12.0,
+            pal.on_primary,
+        );
+    } else {
+        painter.circle_filled(
+            Pos2::new(track.left() + 16.0, track.center().y),
+            8.0,
+            pal.outline,
+        );
+    }
+    resp
+}
+
+fn paint_logo(painter: &Painter, rect: Rect) {
+    let w = rect.width();
+    let h = rect.height();
+    let p = |x: f32, y: f32| Pos2::new(rect.left() + x * w, rect.top() + y * h);
+    // Left dark half.
+    painter.rect_filled(
+        Rect::from_min_max(rect.min, Pos2::new(rect.center().x, rect.bottom())),
+        CornerRadius::ZERO,
+        rgb(0x4D4D4D),
+    );
+    // Right pink vertical gradient, drawn as strips.
+    let steps = 12;
+    let top = rgb(0xD4279F);
+    let bottom = rgb(0xFA3DA3);
+    let right = Rect::from_min_max(Pos2::new(rect.center().x, rect.top()), rect.max);
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let t1 = (i + 1) as f32 / steps as f32;
+        let mix = |a: u8, b: u8, t: f32| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        let color = Color32::from_rgb(
+            mix(top.r(), bottom.r(), (t0 + t1) / 2.0),
+            mix(top.g(), bottom.g(), (t0 + t1) / 2.0),
+            mix(top.b(), bottom.b(), (t0 + t1) / 2.0),
+        );
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(right.left(), right.top() + t0 * h),
+                Pos2::new(right.right(), right.top() + t1 * h),
+            ),
+            CornerRadius::ZERO,
+            color,
+        );
+    }
+    // Subtle white overlay on bottom-left quadrant.
+    painter.rect_filled(
+        Rect::from_min_max(p(0.0, 0.5), p(0.5, 1.0)),
+        CornerRadius::ZERO,
+        Color32::from_white_alpha(24),
+    );
+    // Glyphs.
+    let white = rgb(0xF2F2F2);
+    painter.text(
+        p(0.30, 0.27),
+        Align2::CENTER_CENTER,
+        "x",
+        egui::FontId::proportional(h * 0.44),
+        white,
+    );
+    painter.text(
+        p(0.30, 0.72),
+        Align2::CENTER_CENTER,
+        "Q",
+        egui::FontId::proportional(h * 0.40),
+        white,
+    );
+    // Two horizontal bars on the right half.
+    for y in [0.46, 0.56] {
+        painter.rect_filled(
+            Rect::from_min_max(p(0.62, y), p(0.94, y + 0.035)),
+            CornerRadius::ZERO,
+            Color32::WHITE,
+        );
+    }
+}
+
+fn paint_wrapped(
+    ui: &mut Ui,
+    width: f32,
+    text: &str,
+    size: f32,
+    color: Color32,
+    halign: Align,
+) -> Rect {
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_string(),
+        egui::FontId::proportional(size),
+        color,
+        width,
+    );
+    job.halign = halign;
+    let galley = ui.painter().layout_job(job);
+    let h = galley.size().y;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+    ui.painter().galley(rect.left_top(), galley, color);
+    rect
+}
+
+fn draw_about_content(ui: &mut Ui, card_w: f32, version: &str, pal: Palette, ctx: &Context) {
+    let inner_w = (card_w - 40.0).max(120.0);
+    Frame::new()
+        .inner_margin(Margin::symmetric(20, 20))
+        .show(ui, |ui| {
+            ui.set_width(inner_w);
+            // Header row: logo + app/libqalculate versions.
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, 64.0), Sense::hover());
+            let painter = ui.painter();
+            let app_ver = format!("App version {}", env!("CARGO_PKG_VERSION"));
+            let lib_ver = format!("libqalculate version {version}");
+            let title_w = measure_text(painter, "Qalculate!", 24.0)
+                .max(measure_text(painter, &app_ver, 11.0))
+                .max(measure_text(painter, &lib_ver, 11.0));
+            let total = 50.0 + 12.0 + title_w;
+            let x = rect.center().x - total / 2.0;
+            let logo_rect = Rect::from_min_size(Pos2::new(x, rect.top() + 6.0), Vec2::splat(50.0));
+            paint_logo(painter, logo_rect);
+            let tx = x + 50.0 + 12.0;
+            painter.text(
+                Pos2::new(tx, rect.top()),
+                Align2::LEFT_TOP,
+                "Qalculate!",
+                egui::FontId::proportional(24.0),
+                pal.on_surface,
+            );
+            painter.text(
+                Pos2::new(tx, rect.top() + 31.0),
+                Align2::LEFT_TOP,
+                &app_ver,
+                egui::FontId::proportional(11.0),
+                pal.on_surface_variant,
+            );
+            painter.text(
+                Pos2::new(tx, rect.top() + 45.0),
+                Align2::LEFT_TOP,
+                &lib_ver,
+                egui::FontId::proportional(11.0),
+                pal.on_surface_variant,
+            );
+            ui.add_space(20.0);
+            paint_wrapped(
+                ui,
+                inner_w,
+                "Powerful and versatile multi-purpose calculator based on the almighty Qalculate! desktop calculator.",
+                12.0,
+                pal.on_surface_variant,
+                Align::Center,
+            );
+            ui.add_space(20.0);
+
+            // GitHub link.
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = inner_w;
+            job.halign = Align::Center;
+            let prefix = "Check out on ";
+            job.append(
+                prefix,
+                0.0,
+                egui::text::TextFormat::simple(
+                    egui::FontId::proportional(14.0),
+                    pal.on_surface,
+                ),
+            );
+            job.append(
+                "GitHub",
+                0.0,
+                egui::text::TextFormat::simple(
+                    egui::FontId::proportional(14.0),
+                    pal.primary,
+                ),
+            );
+            let galley = ui.painter().layout_job(job);
+            let (link_rect, _) = ui.allocate_exact_size(
+                Vec2::new(inner_w, galley.size().y),
+                Sense::hover(),
+            );
+            let text_x = link_rect.center().x - galley.size().x / 2.0;
+            ui.painter().galley(
+                Pos2::new(text_x, link_rect.top()),
+                galley,
+                pal.primary,
+            );
+            let resp = ui.interact(
+                link_rect,
+                Id::new("about_github_link"),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                ctx.open_url(egui::OpenUrl::new_tab(
+                    "https://github.com/jherkenhoff/qalculate-android",
+                ));
+            }
+            ui.add_space(20.0);
+            let (div_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
+            ui.painter().line_segment(
+                [div_rect.left_center(), div_rect.right_center()],
+                Stroke::new(1.0, pal.outline_variant),
+            );
+            ui.add_space(20.0);
+            paint_wrapped(
+                ui,
+                inner_w,
+                "Copyright © 2023 - 2025 Jost Herkenhoff",
+                12.0,
+                pal.on_surface_variant,
+                Align::Center,
+            );
+            ui.add_space(6.0);
+
+            // License text (whole block opens the GPL).
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = inner_w;
+            job.halign = Align::Center;
+            let body_fmt = egui::text::TextFormat::simple(
+                egui::FontId::proportional(12.0),
+                pal.on_surface_variant,
+            );
+            let link_fmt = egui::text::TextFormat::simple(
+                egui::FontId::proportional(12.0),
+                pal.primary,
+            );
+            job.append("This program comes with absolutely no warranty. See the ", 0.0, body_fmt.clone());
+            job.append("GNU General Public License, version 2 or later", 0.0, link_fmt);
+            job.append(" for details.", 0.0, body_fmt);
+            let galley = ui.painter().layout_job(job);
+            let (lic_rect, _) = ui.allocate_exact_size(
+                Vec2::new(inner_w, galley.size().y),
+                Sense::hover(),
+            );
+            ui.painter().galley(lic_rect.left_top(), galley, pal.on_surface_variant);
+            let resp = ui.interact(
+                lic_rect,
+                Id::new("about_license_link"),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                ctx.open_url(egui::OpenUrl::new_tab(
+                    "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html",
+                ));
+            }
+            ui.add_space(4.0);
+        });
 }
 
 // ----------------------------------------------------------------------------
@@ -2635,39 +3499,46 @@ impl eframe::App for QalculateApp {
         ui.painter()
             .rect_filled(root, CornerRadius::ZERO, pal.background);
 
-        // Top app bar (64 dp).
-        let top_h = 64.0;
-        let top_rect = Rect::from_min_size(root.min, Vec2::new(root.width(), top_h));
-        self.draw_top_bar(ui, top_rect);
+        let mut ime_enabled = false;
+        if self.screen == Screen::Settings {
+            if self.draw_settings_screen(ui, root) {
+                dirty = true;
+            }
+        } else {
+            // Top app bar (64 dp).
+            let top_h = 64.0;
+            let top_rect = Rect::from_min_size(root.min, Vec2::new(root.width(), top_h));
+            self.draw_top_bar(ui, top_rect);
 
-        // Compute keypad/sheet geometry.
-        let ime_enabled = self.active_keypad().ime_enabled;
-        let keypad_h = self.keypad_height(root.width());
-        let sheet_h = 48.0 + keypad_h;
-        let sheet_rect = Rect::from_min_max(
-            Pos2::new(root.left(), root.bottom() - sheet_h),
-            root.max,
-        );
-        let list_rect = Rect::from_min_max(
-            Pos2::new(root.left(), top_rect.bottom()),
-            Pos2::new(root.right(), sheet_rect.top()),
-        );
+            // Compute keypad/sheet geometry.
+            ime_enabled = self.active_keypad().ime_enabled;
+            let keypad_h = self.keypad_height(root.width());
+            let sheet_h = 48.0 + keypad_h;
+            let sheet_rect = Rect::from_min_max(
+                Pos2::new(root.left(), root.bottom() - sheet_h),
+                root.max,
+            );
+            let list_rect = Rect::from_min_max(
+                Pos2::new(root.left(), top_rect.bottom()),
+                Pos2::new(root.right(), sheet_rect.top()),
+            );
 
-        // Calculation list.
-        let list_events = self.draw_calculation_list(ui, list_rect);
-        if self.handle_list_events(list_events) {
-            dirty = true;
-        }
+            // Calculation list.
+            let list_events = self.draw_calculation_list(ui, list_rect);
+            if self.handle_list_events(list_events) {
+                dirty = true;
+            }
 
-        // Sheet + keypad.
-        let sheet_events = self.draw_sheet(ui, sheet_rect);
-        if self.handle_sheet_events(sheet_events) {
-            dirty = true;
+            // Sheet + keypad.
+            let sheet_events = self.draw_sheet(ui, sheet_rect);
+            if self.handle_sheet_events(sheet_events) {
+                dirty = true;
+            }
         }
 
         // IME visibility follows keypad setting and overlays.
         let ime_allowed = ime_allowed_for(
-            ime_enabled,
+            ime_enabled && self.screen == Screen::Calculator,
             self.drawer_open,
             self.dialog != Dialog::None,
             self.menu_for.is_some(),
