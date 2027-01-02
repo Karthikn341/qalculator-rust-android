@@ -10,7 +10,7 @@ pub mod state;
 
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "C" fn android_main(app: android_activity::AndroidApp) {
+pub fn android_main(app: android_activity::AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default()
             .with_tag("qalculate-rs")
